@@ -178,6 +178,88 @@ fn conservative() {
 }
 
 #[cargo_test]
+fn update_preserves_unrelated_dependency_edges() {
+    // Regression test for https://github.com/rust-lang/cargo/issues/5529.
+    Package::new("shared", "0.52.0").publish();
+    Package::new("shared", "0.60.0").publish();
+    Package::new("shared", "0.61.0").publish();
+    Package::new("b", "1.0.0")
+        .dep("shared", ">=0.52, <0.61")
+        .publish();
+    Package::new("c", "1.0.0").dep("b", "=1.0.0").publish();
+
+    let p = project()
+        .file(
+            "Cargo.toml",
+            r#"
+                [workspace]
+                members = ["a", "c-user", "d"]
+                resolver = "2"
+            "#,
+        )
+        .file(
+            "a/Cargo.toml",
+            r#"
+                [package]
+                name = "a"
+                version = "0.1.0"
+                edition = "2015"
+
+                [dependencies]
+                shared = "=0.52.0"
+            "#,
+        )
+        .file("a/src/lib.rs", "")
+        .file(
+            "c-user/Cargo.toml",
+            r#"
+                [package]
+                name = "c-user"
+                version = "0.1.0"
+                edition = "2015"
+
+                [dependencies]
+                c = "1"
+            "#,
+        )
+        .file("c-user/src/lib.rs", "")
+        .file(
+            "d/Cargo.toml",
+            r#"
+                [package]
+                name = "d"
+                version = "0.1.0"
+                edition = "2015"
+
+                [dependencies]
+                shared = "=0.61.0"
+            "#,
+        )
+        .file("d/src/lib.rs", "")
+        .build();
+
+    p.cargo("generate-lockfile").run();
+    let lockfile = p.read_file("Cargo.lock");
+    let b = lockfile
+        .split("[[package]]")
+        .find(|package| package.contains("\nname = \"b\"\n"))
+        .unwrap();
+    assert!(b.contains("\"shared 0.60.0\""));
+
+    Package::new("c", "1.0.1").dep("b", "=1.0.0").publish();
+
+    p.cargo("update -p c --precise 1.0.1").run();
+
+    let updated_lockfile = p.read_file("Cargo.lock");
+    let updated_b = updated_lockfile
+        .split("[[package]]")
+        .find(|package| package.contains("\nname = \"b\"\n"))
+        .unwrap();
+    assert_eq!(updated_b, b);
+    assert!(updated_lockfile.contains("\nname = \"c\"\nversion = \"1.0.1\"\n"));
+}
+
+#[cargo_test]
 fn update_via_new_dep() {
     Package::new("log", "0.1.0").publish();
     let p = project()
